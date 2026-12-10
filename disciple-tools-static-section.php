@@ -456,15 +456,8 @@ class Static_Section {
 
             if ( isset( $_POST['new_nav'] ) ) /* process menu items */ {
 
-                // @phpcs:disable
-                $nav = array_map( function ( $a ) {
-                    $b = [];
-                    foreach ( $a as $key => $value ) {
-                        $b[$key] = $value; // @todo need sanitization
-                    }
-                    return $b;
-                }, $_POST['new_nav'] );
-                // @phpcs:enable
+                // clean the nav input before it is saved (see sanitize_nav_input())
+                $nav = $this->sanitize_nav_input( $_POST['new_nav'] ); // phpcs:ignore WordPress.Security.NonceVerification.Missing -- nonce verified at top of process_postback()
 
                 foreach ( $nav as $key => $item ) {
                     if ( empty( $item['title'] ) && empty( $item['content'] ) ) {
@@ -476,15 +469,9 @@ class Static_Section {
             }
             if ( isset( $_POST['nav'] ) ) /* process menu items */ {
 
-                // @phpcs:disable
-                $nav = array_map( function ( $a ) {
-                    $b = [];
-                    foreach ( $a as $key => $value ) {
-                        $b[$key] = $value; // @todo need sanitization
-                    }
-                    return $b;
-                }, $_POST['nav'] );
-                // @phpcs:enable
+                // see sanitize_nav_input() — titles reduced to
+                // plain text, content kept as rich HTML only for unfiltered_html users, else kses.
+                $nav = $this->sanitize_nav_input( $_POST['nav'] ); // phpcs:ignore WordPress.Security.NonceVerification.Missing -- nonce verified at top of process_postback()
 
                 foreach ( $nav as $key => $item ) {
                     if ( empty( $item['title'] ) && empty( $item['content'] ) ) {
@@ -502,6 +489,153 @@ class Static_Section {
             }
         }
         return $ss_post_id;
+    }
+
+    /**
+     * Sanitize the nav menu items submitted via $_POST before they are stored as post meta.
+     *
+     * Titles are always reduced to plain text (they are rendered as menu labels). Content preserves rich HTML — including the iframes the plugin is designed to
+     * host (README US-3: Google DataStudio embeds) — as raw HTML only for users holding the
+     * `unfiltered_html` capability (administrators), mirroring WordPress core's own
+     * wp_filter_post_kses() behaviour. Lower-privileged `manage_dt` staff (e.g. dispatchers/
+     * strategists) do NOT hold unfiltered_html, so their content is run through wp_kses() with the
+     * custom allowlist in allowed_nav_html(): this KEEPS <iframe> (and ordinary formatting) so the
+     * builder-intended embed feature still works for them, while wp_kses still DROPS <script>, inline
+     * on* event handlers and any tag/attr absent from the allowlist. wp_kses additionally runs the
+     * iframe/a/img src/href through wp_kses_bad_protocol() (default wp_allowed_protocols()), so
+     * javascript: / data: URIs are stripped too. wp_kses_post() was NOT used here because it has no
+     * <iframe> in $allowedposttags and would strip the plugin's primary content type.
+     *
+     * Values are returned still slashed because add_post_meta()/update_post_meta() call wp_unslash()
+     * on the value as it is written, so the slash contract must be preserved here.
+     *
+     * @param mixed $items Raw $_POST['nav'] / $_POST['new_nav'] payload.
+     * @return array Sanitized [ item_key => [ 'title' => .., 'content' => .. ] ].
+     */
+    private function sanitize_nav_input( $items ) {
+        if ( ! is_array( $items ) ) {
+            return [];
+        }
+        $allow_html = current_user_can( 'unfiltered_html' );
+        $clean = [];
+        foreach ( $items as $item_key => $fields ) {
+            if ( ! is_array( $fields ) ) {
+                continue;
+            }
+            // The item key becomes part of the meta key and is printed into the menu markup, so keep it to the
+            // plain ids the editor generates (letters, digits, dash, underscore).
+            $item_key = preg_replace( '/[^A-Za-z0-9_-]/', '', (string) $item_key );
+            if ( '' === $item_key ) {
+                continue;
+            }
+            $row = [];
+            foreach ( $fields as $field => $value ) {
+                if ( ! is_string( $value ) ) {
+                    continue;
+                }
+                if ( 'content' === $field ) {
+                    // admins (unfiltered_html) keep raw HTML;
+                    // everyone else goes through wp_kses() with allowed_nav_html(), which permits
+                    // <iframe> + safe formatting (builder-intent US-3) but strips <script>, on*
+                    // handlers and javascript:/data: URIs.
+                    $row[ $field ] = $allow_html
+                        ? $value
+                        : wp_slash( wp_kses( wp_unslash( $value ), $this->allowed_nav_html() ) );
+                } else {
+                    $row[ $field ] = wp_slash( sanitize_text_field( wp_unslash( $value ) ) );
+                }
+            }
+            $clean[ $item_key ] = $row;
+        }
+        return $clean;
+    }
+
+    /**
+     * Allowlist of HTML tags/attributes permitted in nav content for non-`unfiltered_html` authors.
+     *
+     * this is the wp_kses() allowlist used for lower-privileged
+     * `manage_dt` staff. It deliberately PERMITS <iframe> (with only the layout/embed attributes
+     * that DataStudio-style embeds need) plus ordinary rich-text formatting, so the builder-intended
+     * embed feature keeps working for strategists/dispatchers/dt_admin. It does NOT list <script>,
+     * <object>, <embed>, <form>, <style>, or any on* event-handler attribute, so wp_kses strips
+     * those. iframe/img `src` and anchor `href` are URI attributes, so wp_kses passes them through
+     * wp_kses_bad_protocol() against wp_allowed_protocols(), dropping javascript:/data: URIs.
+     *
+     * @return array wp_kses-style allowed_html map.
+     */
+    private function allowed_nav_html() {
+        $common = [
+            'style' => true,
+            'class' => true,
+            'id'    => true,
+        ];
+        return [
+            'iframe'     => [
+                'src'             => true,
+                'width'           => true,
+                'height'          => true,
+                'frameborder'     => true,
+                'allow'           => true,
+                'allowfullscreen' => true,
+                'style'           => true,
+                'class'           => true,
+                'name'            => true,
+                'scrolling'       => true,
+                'sandbox'         => true,
+                'loading'         => true,
+                'title'           => true,
+            ],
+            'p'          => $common,
+            'br'         => [],
+            'hr'         => [],
+            'b'          => $common,
+            'strong'     => $common,
+            'i'          => $common,
+            'em'         => $common,
+            'u'          => $common,
+            'a'          => [
+                'href'   => true,
+                'title'  => true,
+                'target' => true,
+                'rel'    => true,
+            ],
+            'ul'         => $common,
+            'ol'         => $common,
+            'li'         => $common,
+            'h1'         => $common,
+            'h2'         => $common,
+            'h3'         => $common,
+            'h4'         => $common,
+            'h5'         => $common,
+            'h6'         => $common,
+            'span'       => [
+                'style' => true,
+                'class' => true,
+                'id'    => true,
+            ],
+            'div'        => [
+                'style' => true,
+                'class' => true,
+                'id'    => true,
+            ],
+            'img'        => [
+                'src'    => true,
+                'alt'    => true,
+                'width'  => true,
+                'height' => true,
+                'style'  => true,
+                'class'  => true,
+            ],
+            'table'      => $common,
+            'thead'      => $common,
+            'tbody'      => $common,
+            'tr'         => $common,
+            'td'         => $common,
+            'th'         => $common,
+            'blockquote' => $common,
+            'code'       => $common,
+            'pre'        => $common,
+        ];
     }
 
     public function get_ss_post_id() {
@@ -603,7 +737,7 @@ class Static_Section {
         $nav_menu = $this->get_ss_nav_fields();
         if ( ! empty( $nav_menu ) ) {
             foreach ( $nav_menu as $key => $item ) {
-                $content .= '<li class="'. esc_attr( $key ) .'"><a href="'. esc_url_raw( site_url( '/ss/' ) ) . '#' . esc_attr( $key ) . '" onclick="load_static_section_content('. esc_attr( $key ).')">' .  esc_html( $item['title'] ) . '</a></li>';
+                $content .= '<li class="'. esc_attr( $key ) .'"><a href="'. esc_url_raw( site_url( '/ss/' ) ) . '#' . esc_attr( $key ) . '" onclick="load_static_section_content('. esc_attr( wp_json_encode( (string) $key ) ) .')">' .  esc_html( $item['title'] ) . '</a></li>';
             }
         }
 
@@ -621,7 +755,7 @@ class Static_Section {
 
         if ( ! empty( $nav_menu ) ) {
             foreach ( $nav_menu as $key => $item ) {
-                $content .= '<li class="'. esc_attr( $key ) .'"><a href="'. esc_url_raw( site_url( '/metrics/'. $this->base_slug . '/' ) ) . '#' . esc_attr( $key ) . '" onclick="load_static_section_content('. esc_attr( $key ).')">' .  esc_html( $item['title'] ) . '</a></li>';
+                $content .= '<li class="'. esc_attr( $key ) .'"><a href="'. esc_url_raw( site_url( '/metrics/'. $this->base_slug . '/' ) ) . '#' . esc_attr( $key ) . '" onclick="load_static_section_content('. esc_attr( wp_json_encode( (string) $key ) ) .')">' .  esc_html( $item['title'] ) . '</a></li>';
             }
         }
 
