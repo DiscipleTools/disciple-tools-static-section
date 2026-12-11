@@ -278,7 +278,7 @@ class Static_Section {
                                     <tr>
                                         <td>
                                             Page Content<br>
-                                            <?php wp_editor( $nav['content'], "nav-$key", [
+                                            <?php wp_editor( $nav['content'], 'nav-' . $this->sanitize_nav_key( $key ), [
                                                 'textarea_name' => "nav[$key][content]",
                                                 'media_buttons' => false,
                                             ] ); ?>
