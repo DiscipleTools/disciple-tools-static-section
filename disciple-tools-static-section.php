@@ -670,11 +670,11 @@ class Static_Section {
             }
             if ( substr( $key, 0, 17 ) === 'nav_menu_content_' ) {
                 $i = str_replace( 'nav_menu_content_', '', $key );
-                $nav_meta[] = true;
+                $nav_meta[] = $i;
             }
         }
 
-        return array_unique( $nav_meta );
+        return array_values( array_unique( $nav_meta ) );
     }
 
     public function get_ss_post_meta( $ss_post_id = null ) {

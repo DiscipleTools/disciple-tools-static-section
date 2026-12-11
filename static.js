@@ -16,7 +16,7 @@ function load_static_section_content( id ) {
     chartDiv.empty().append(`<span class="loading-spinner active"></span>`)
 
   jQuery('#metrics-sidemenu li').removeClass('side-menu-item-highlight')
-  jQuery('.'+id).addClass('side-menu-item-highlight')
+  highlight_static_section_item( id )
 
     jQuery.ajax({
         type: 'POST',
@@ -34,11 +34,16 @@ function load_static_section_content( id ) {
             `)
 
           jQuery('#metrics-sidemenu li').removeClass('side-menu-item-highlight')
-          jQuery('.'+id).addClass('side-menu-item-highlight')
+          highlight_static_section_item( id )
 
         }) // end success statement
         .fail(function (err) {
             console.log("error")
             console.log(err)
         })
+}
+function highlight_static_section_item( id ) {
+    jQuery('#metrics-sidemenu li').filter(function() {
+        return this.classList.contains( String( id ) )
+    }).addClass('side-menu-item-highlight')
 }
