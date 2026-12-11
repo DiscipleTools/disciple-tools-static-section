@@ -456,15 +456,7 @@ class Static_Section {
 
             if ( isset( $_POST['new_nav'] ) ) /* process menu items */ {
 
-                // @phpcs:disable
-                $nav = array_map( function ( $a ) {
-                    $b = [];
-                    foreach ( $a as $key => $value ) {
-                        $b[$key] = $value; // @todo need sanitization
-                    }
-                    return $b;
-                }, $_POST['new_nav'] );
-                // @phpcs:enable
+                $nav = $this->sanitize_nav_input( $_POST['new_nav'] ); // phpcs:ignore WordPress.Security.NonceVerification.Missing, WordPress.Security.ValidatedSanitizedInput -- nonce verified at top of process_postback(); cleaned in sanitize_nav_input()
 
                 foreach ( $nav as $key => $item ) {
                     if ( empty( $item['title'] ) && empty( $item['content'] ) ) {
@@ -476,15 +468,8 @@ class Static_Section {
             }
             if ( isset( $_POST['nav'] ) ) /* process menu items */ {
 
-                // @phpcs:disable
-                $nav = array_map( function ( $a ) {
-                    $b = [];
-                    foreach ( $a as $key => $value ) {
-                        $b[$key] = $value; // @todo need sanitization
-                    }
-                    return $b;
-                }, $_POST['nav'] );
-                // @phpcs:enable
+                $nav = $this->sanitize_nav_input( $_POST['nav'] ); // phpcs:ignore WordPress.Security.NonceVerification.Missing, WordPress.Security.ValidatedSanitizedInput -- nonce verified at top of process_postback(); cleaned in sanitize_nav_input()
+                $this->delete_renamed_nav_meta( $ss_post_id, $_POST['nav'] ); // phpcs:ignore WordPress.Security.NonceVerification.Missing, WordPress.Security.ValidatedSanitizedInput -- only the keys are read, through sanitize_nav_key()
 
                 foreach ( $nav as $key => $item ) {
                     if ( empty( $item['title'] ) && empty( $item['content'] ) ) {
@@ -502,6 +487,149 @@ class Static_Section {
             }
         }
         return $ss_post_id;
+    }
+
+    /**
+     * Cleans submitted nav items: titles become plain text, content is kept raw for unfiltered_html users and
+     * passed through wp_kses() with allowed_nav_html() for everyone else. Values stay slashed for the meta functions.
+     *
+     * @param mixed $items Raw $_POST['nav'] / $_POST['new_nav'] payload.
+     * @return array [ item_key => [ 'title' => .., 'content' => .. ] ].
+     */
+    private function sanitize_nav_input( $items ) {
+        if ( ! is_array( $items ) ) {
+            return [];
+        }
+        $allow_html = current_user_can( 'unfiltered_html' );
+        $clean = [];
+        foreach ( $items as $item_key => $fields ) {
+            if ( ! is_array( $fields ) ) {
+                continue;
+            }
+            $item_key = $this->sanitize_nav_key( $item_key );
+            if ( '' === $item_key ) {
+                continue;
+            }
+            $row = [];
+            foreach ( $fields as $field => $value ) {
+                if ( ! is_string( $value ) ) {
+                    continue;
+                }
+                if ( 'content' === $field ) {
+                    $row[ $field ] = $allow_html
+                        ? $value
+                        : wp_slash( wp_kses( wp_unslash( $value ), $this->allowed_nav_html() ) );
+                } else {
+                    $row[ $field ] = wp_slash( sanitize_text_field( wp_unslash( $value ) ) );
+                }
+            }
+            $clean[ $item_key ] = $row;
+        }
+        return $clean;
+    }
+
+    /**
+     * Keeps a nav item key to letters, digits, dash and underscore, since it becomes part of the meta key and the menu markup.
+     */
+    private function sanitize_nav_key( $item_key ) {
+        return preg_replace( '/[^A-Za-z0-9_-]/', '', (string) $item_key );
+    }
+
+    /**
+     * Deletes the meta stored under submitted keys that sanitize_nav_key() changes, so each item is kept only under its cleaned key.
+     */
+    private function delete_renamed_nav_meta( $ss_post_id, $items ) {
+        if ( ! is_array( $items ) ) {
+            return;
+        }
+        foreach ( array_keys( $items ) as $raw_key ) {
+            $raw_key = (string) $raw_key;
+            $key = $this->sanitize_nav_key( $raw_key );
+            if ( '' !== $key && $key !== $raw_key ) {
+                delete_post_meta( $ss_post_id, 'nav_menu_title_' . $raw_key );
+                delete_post_meta( $ss_post_id, 'nav_menu_content_' . $raw_key );
+            }
+        }
+    }
+
+    /**
+     * wp_kses() allowlist for nav content: iframe embeds and ordinary formatting, without scripts, forms or event handlers.
+     *
+     * @return array wp_kses-style allowed_html map.
+     */
+    private function allowed_nav_html() {
+        $common = [
+            'style' => true,
+            'class' => true,
+            'id'    => true,
+        ];
+        return [
+            'iframe'     => [
+                'src'             => true,
+                'width'           => true,
+                'height'          => true,
+                'frameborder'     => true,
+                'allow'           => true,
+                'allowfullscreen' => true,
+                'style'           => true,
+                'class'           => true,
+                'name'            => true,
+                'scrolling'       => true,
+                'sandbox'         => true,
+                'loading'         => true,
+                'title'           => true,
+            ],
+            'p'          => $common,
+            'br'         => [],
+            'hr'         => [],
+            'b'          => $common,
+            'strong'     => $common,
+            'i'          => $common,
+            'em'         => $common,
+            'u'          => $common,
+            'a'          => [
+                'href'   => true,
+                'title'  => true,
+                'target' => true,
+                'rel'    => true,
+            ],
+            'ul'         => $common,
+            'ol'         => $common,
+            'li'         => $common,
+            'h1'         => $common,
+            'h2'         => $common,
+            'h3'         => $common,
+            'h4'         => $common,
+            'h5'         => $common,
+            'h6'         => $common,
+            'span'       => [
+                'style' => true,
+                'class' => true,
+                'id'    => true,
+            ],
+            'div'        => [
+                'style' => true,
+                'class' => true,
+                'id'    => true,
+            ],
+            'img'        => [
+                'src'    => true,
+                'alt'    => true,
+                'width'  => true,
+                'height' => true,
+                'style'  => true,
+                'class'  => true,
+            ],
+            'table'      => $common,
+            'thead'      => $common,
+            'tbody'      => $common,
+            'tr'         => $common,
+            'td'         => $common,
+            'th'         => $common,
+            'blockquote' => $common,
+            'code'       => $common,
+            'pre'        => $common,
+        ];
     }
 
     public function get_ss_post_id() {
@@ -603,7 +731,7 @@ class Static_Section {
         $nav_menu = $this->get_ss_nav_fields();
         if ( ! empty( $nav_menu ) ) {
             foreach ( $nav_menu as $key => $item ) {
-                $content .= '<li class="'. esc_attr( $key ) .'"><a href="'. esc_url_raw( site_url( '/ss/' ) ) . '#' . esc_attr( $key ) . '" onclick="load_static_section_content('. esc_attr( $key ).')">' .  esc_html( $item['title'] ) . '</a></li>';
+                $content .= '<li class="'. esc_attr( $key ) .'"><a href="'. esc_url_raw( site_url( '/ss/' ) ) . '#' . esc_attr( $key ) . '" onclick="load_static_section_content('. esc_attr( wp_json_encode( (string) $key ) ) .')">' .  esc_html( $item['title'] ) . '</a></li>';
             }
         }
 
@@ -621,7 +749,7 @@ class Static_Section {
 
         if ( ! empty( $nav_menu ) ) {
             foreach ( $nav_menu as $key => $item ) {
-                $content .= '<li class="'. esc_attr( $key ) .'"><a href="'. esc_url_raw( site_url( '/metrics/'. $this->base_slug . '/' ) ) . '#' . esc_attr( $key ) . '" onclick="load_static_section_content('. esc_attr( $key ).')">' .  esc_html( $item['title'] ) . '</a></li>';
+                $content .= '<li class="'. esc_attr( $key ) .'"><a href="'. esc_url_raw( site_url( '/metrics/'. $this->base_slug . '/' ) ) . '#' . esc_attr( $key ) . '" onclick="load_static_section_content('. esc_attr( wp_json_encode( (string) $key ) ) .')">' .  esc_html( $item['title'] ) . '</a></li>';
             }
         }
 
