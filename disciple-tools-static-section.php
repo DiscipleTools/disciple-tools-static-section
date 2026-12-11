@@ -440,8 +440,6 @@ class Static_Section {
             }
             $ss_post_meta = $this->get_ss_post_meta( $ss_post_id );
 
-            dt_write_log( $_POST );
-
             $current_title = $ss_post_meta['tab_title'] ?? '';
             $new_title = '';
             if ( isset( $_POST['tab_title'] ) && ! empty( $_POST['tab_title'] ) ){
@@ -744,7 +742,7 @@ class Static_Section {
         $nav_menu = $this->get_ss_nav_fields();
 
         $content .= '
-            <li><a href="'. site_url( '/metrics/'. $this->base_slug .'/' ) .'">'.$title.'</a>
+            <li><a href="'. esc_url( site_url( '/metrics/'. $this->base_slug .'/' ) ) .'">'. esc_html( $title ) .'</a>
                 <ul class="menu vertical nested" id="' . $this->base_slug . '-menu">';
 
         if ( ! empty( $nav_menu ) ) {
@@ -786,7 +784,9 @@ class Static_Section {
                 [
                     'methods'  => WP_REST_Server::CREATABLE,
                     'callback' => [ $this, 'content_endpoint' ],
-                    'permission_callback' => '__return_true',
+                    'permission_callback' => function () {
+                        return current_user_can( 'access_disciple_tools' );
+                    },
                 ],
             ]
         );
