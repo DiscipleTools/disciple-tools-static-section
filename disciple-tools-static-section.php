@@ -456,8 +456,7 @@ class Static_Section {
 
             if ( isset( $_POST['new_nav'] ) ) /* process menu items */ {
 
-                // clean the nav input before it is saved (see sanitize_nav_input())
-                $nav = $this->sanitize_nav_input( $_POST['new_nav'] ); // phpcs:ignore WordPress.Security.NonceVerification.Missing -- nonce verified at top of process_postback()
+                $nav = $this->sanitize_nav_input( $_POST['new_nav'] ); // phpcs:ignore WordPress.Security.NonceVerification.Missing, WordPress.Security.ValidatedSanitizedInput -- nonce verified at top of process_postback(); cleaned in sanitize_nav_input()
 
                 foreach ( $nav as $key => $item ) {
                     if ( empty( $item['title'] ) && empty( $item['content'] ) ) {
@@ -469,9 +468,8 @@ class Static_Section {
             }
             if ( isset( $_POST['nav'] ) ) /* process menu items */ {
 
-                // see sanitize_nav_input() — titles reduced to
-                // plain text, content kept as rich HTML only for unfiltered_html users, else kses.
-                $nav = $this->sanitize_nav_input( $_POST['nav'] ); // phpcs:ignore WordPress.Security.NonceVerification.Missing -- nonce verified at top of process_postback()
+                $nav = $this->sanitize_nav_input( $_POST['nav'] ); // phpcs:ignore WordPress.Security.NonceVerification.Missing, WordPress.Security.ValidatedSanitizedInput -- nonce verified at top of process_postback(); cleaned in sanitize_nav_input()
+                $this->delete_renamed_nav_meta( $ss_post_id, $_POST['nav'] ); // phpcs:ignore WordPress.Security.NonceVerification.Missing, WordPress.Security.ValidatedSanitizedInput -- only the keys are read, through sanitize_nav_key()
 
                 foreach ( $nav as $key => $item ) {
                     if ( empty( $item['title'] ) && empty( $item['content'] ) ) {
@@ -492,25 +490,11 @@ class Static_Section {
     }
 
     /**
-     * Sanitize the nav menu items submitted via $_POST before they are stored as post meta.
-     *
-     * Titles are always reduced to plain text (they are rendered as menu labels). Content preserves rich HTML — including the iframes the plugin is designed to
-     * host (README US-3: Google DataStudio embeds) — as raw HTML only for users holding the
-     * `unfiltered_html` capability (administrators), mirroring WordPress core's own
-     * wp_filter_post_kses() behaviour. Lower-privileged `manage_dt` staff (e.g. dispatchers/
-     * strategists) do NOT hold unfiltered_html, so their content is run through wp_kses() with the
-     * custom allowlist in allowed_nav_html(): this KEEPS <iframe> (and ordinary formatting) so the
-     * builder-intended embed feature still works for them, while wp_kses still DROPS <script>, inline
-     * on* event handlers and any tag/attr absent from the allowlist. wp_kses additionally runs the
-     * iframe/a/img src/href through wp_kses_bad_protocol() (default wp_allowed_protocols()), so
-     * javascript: / data: URIs are stripped too. wp_kses_post() was NOT used here because it has no
-     * <iframe> in $allowedposttags and would strip the plugin's primary content type.
-     *
-     * Values are returned still slashed because add_post_meta()/update_post_meta() call wp_unslash()
-     * on the value as it is written, so the slash contract must be preserved here.
+     * Cleans submitted nav items: titles become plain text, content is kept raw for unfiltered_html users and
+     * passed through wp_kses() with allowed_nav_html() for everyone else. Values stay slashed for the meta functions.
      *
      * @param mixed $items Raw $_POST['nav'] / $_POST['new_nav'] payload.
-     * @return array Sanitized [ item_key => [ 'title' => .., 'content' => .. ] ].
+     * @return array [ item_key => [ 'title' => .., 'content' => .. ] ].
      */
     private function sanitize_nav_input( $items ) {
         if ( ! is_array( $items ) ) {
@@ -522,9 +506,7 @@ class Static_Section {
             if ( ! is_array( $fields ) ) {
                 continue;
             }
-            // The item key becomes part of the meta key and is printed into the menu markup, so keep it to the
-            // plain ids the editor generates (letters, digits, dash, underscore).
-            $item_key = preg_replace( '/[^A-Za-z0-9_-]/', '', (string) $item_key );
+            $item_key = $this->sanitize_nav_key( $item_key );
             if ( '' === $item_key ) {
                 continue;
             }
@@ -534,10 +516,6 @@ class Static_Section {
                     continue;
                 }
                 if ( 'content' === $field ) {
-                    // admins (unfiltered_html) keep raw HTML;
-                    // everyone else goes through wp_kses() with allowed_nav_html(), which permits
-                    // <iframe> + safe formatting (builder-intent US-3) but strips <script>, on*
-                    // handlers and javascript:/data: URIs.
                     $row[ $field ] = $allow_html
                         ? $value
                         : wp_slash( wp_kses( wp_unslash( $value ), $this->allowed_nav_html() ) );
@@ -551,15 +529,31 @@ class Static_Section {
     }
 
     /**
-     * Allowlist of HTML tags/attributes permitted in nav content for non-`unfiltered_html` authors.
-     *
-     * this is the wp_kses() allowlist used for lower-privileged
-     * `manage_dt` staff. It deliberately PERMITS <iframe> (with only the layout/embed attributes
-     * that DataStudio-style embeds need) plus ordinary rich-text formatting, so the builder-intended
-     * embed feature keeps working for strategists/dispatchers/dt_admin. It does NOT list <script>,
-     * <object>, <embed>, <form>, <style>, or any on* event-handler attribute, so wp_kses strips
-     * those. iframe/img `src` and anchor `href` are URI attributes, so wp_kses passes them through
-     * wp_kses_bad_protocol() against wp_allowed_protocols(), dropping javascript:/data: URIs.
+     * Keeps a nav item key to letters, digits, dash and underscore, since it becomes part of the meta key and the menu markup.
+     */
+    private function sanitize_nav_key( $item_key ) {
+        return preg_replace( '/[^A-Za-z0-9_-]/', '', (string) $item_key );
+    }
+
+    /**
+     * Deletes the meta stored under submitted keys that sanitize_nav_key() changes, so each item is kept only under its cleaned key.
+     */
+    private function delete_renamed_nav_meta( $ss_post_id, $items ) {
+        if ( ! is_array( $items ) ) {
+            return;
+        }
+        foreach ( array_keys( $items ) as $raw_key ) {
+            $raw_key = (string) $raw_key;
+            $key = $this->sanitize_nav_key( $raw_key );
+            if ( '' !== $key && $key !== $raw_key ) {
+                delete_post_meta( $ss_post_id, 'nav_menu_title_' . $raw_key );
+                delete_post_meta( $ss_post_id, 'nav_menu_content_' . $raw_key );
+            }
+        }
+    }
+
+    /**
+     * wp_kses() allowlist for nav content: iframe embeds and ordinary formatting, without scripts, forms or event handlers.
      *
      * @return array wp_kses-style allowed_html map.
      */
