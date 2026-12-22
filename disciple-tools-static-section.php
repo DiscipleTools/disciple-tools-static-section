@@ -6,6 +6,7 @@
  * Version:  1.9.1
  * Author URI: https://github.com/DiscipleTools
  * Requires at least: 4.7.0
+ * Requires PHP: 8.2
  * (Requires 4.7+ because of the integration of the REST API at 4.7 and the security requirements of this milestone version.)
  * Tested up to: 6.1
  *
